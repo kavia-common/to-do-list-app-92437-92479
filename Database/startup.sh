@@ -129,6 +129,48 @@ GRANT CREATE ON SCHEMA public TO ${DB_USER};
 \dn+ public
 EOF
 
+# Apply database schema if present
+if [ -f "sql/schema.sql" ]; then
+    echo "Applying database schema from sql/schema.sql..."
+    sudo -u postgres ${PG_BIN}/psql -p ${DB_PORT} -d ${DB_NAME} -v ON_ERROR_STOP=1 -f sql/schema.sql
+
+    echo "Setting ownership of public tables and sequences to ${DB_USER}..."
+    sudo -u postgres ${PG_BIN}/psql -p ${DB_PORT} -d ${DB_NAME} << EOF
+DO \$\$
+DECLARE r RECORD;
+BEGIN
+  -- Transfer ownership of all tables in public schema
+  FOR r IN SELECT schemaname, tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+    EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', r.schemaname, r.tablename, '${DB_USER}');
+  END LOOP;
+
+  -- Transfer ownership of all sequences in public schema
+  FOR r IN SELECT sequence_schema, sequence_name FROM information_schema.sequences WHERE sequence_schema = 'public' LOOP
+    EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO %I', r.sequence_schema, r.sequence_name, '${DB_USER}');
+  END LOOP;
+
+  -- Transfer ownership of functions in public schema (if any)
+  FOR r IN
+    SELECT n.nspname AS schema_name,
+           p.proname AS function_name,
+           pg_get_function_identity_arguments(p.oid) AS args
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+  LOOP
+    EXECUTE format('ALTER FUNCTION %I.%I(%s) OWNER TO %I', r.schema_name, r.function_name, r.args, '${DB_USER}');
+  END LOOP;
+END
+\$\$;
+EOF
+fi
+
+# Apply optional seed data if present
+if [ -f "sql/seed.sql" ]; then
+    echo "Applying seed data from sql/seed.sql..."
+    sudo -u postgres ${PG_BIN}/psql -p ${DB_PORT} -d ${DB_NAME} -v ON_ERROR_STOP=1 -f sql/seed.sql
+fi
+
 # Save connection command to a file
 echo "psql postgresql://${DB_USER}:${DB_PASSWORD}@localhost:${DB_PORT}/${DB_NAME}" > db_connection.txt
 echo "Connection string saved to db_connection.txt"
